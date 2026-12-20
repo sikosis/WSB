@@ -1,0 +1,11 @@
+{
+  "name": "Example Game",
+  "copyright": "2026 Example Author",
+  "info": "Example AmigaDOS loader",
+  "baseMemory": 2097152,
+  "expansionMemory": 2097152,
+  "dosFiles": {
+    "executable": "Game",
+    "requiresAGA": true
+  }
+}

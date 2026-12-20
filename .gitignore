@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+.tools/
+.DS_Store
+update-git.sh

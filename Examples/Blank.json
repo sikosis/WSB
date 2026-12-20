@@ -1,0 +1,7 @@
+{
+  "name": "Blank",
+  "copyright": "2026 Example Author",
+  "info": "A WHDLoad loader scaffold",
+  "baseMemory": 524288,
+  "expansionMemory": 0
+}
