@@ -10,7 +10,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "WSBCore"),
-        .executableTarget(name: "WSB", dependencies: ["WSBCore"]),
+        .executableTarget(name: "WSB", dependencies: ["WSBCore"], resources: [.copy("VERSION")]),
         .executableTarget(name: "WSBApp", dependencies: ["WSBCore"]),
         .testTarget(name: "WSBCoreTests", dependencies: ["WSBCore"])
     ]

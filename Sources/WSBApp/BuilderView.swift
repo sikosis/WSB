@@ -4,7 +4,7 @@ import WSBCore
 
 private enum LoaderTemplate: String, CaseIterable, Identifiable {
     case blank = "Blank"
-    case dosFiles = "OS3.x 2MB/2MB"
+    case dosFiles = "OS3.1 2MB/2MB"
 
     var id: Self { self }
 }
@@ -196,6 +196,7 @@ struct BuilderView: View {
             DisclosureGroup("Memory settings") {
                 TextField("Base memory (KiB)", text: $guidedBaseMemory)
                 TextField("Expansion memory (KiB)", text: $guidedExpansionMemory)
+                kickEmuMemoryNote
             }
             Text("Choose where to create a new install folder containing editable source, the slave, and a copy of your game data.")
                 .foregroundStyle(.secondary)
@@ -371,6 +372,12 @@ struct BuilderView: View {
     //---------------------------------------------------------------------------------------------------------------------------------//
 
 
+    private var kickEmuMemoryNote: some View {
+        Text("KickEmu adds 512 KiB to the expansion memory shown above for the Kickstart ROM.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+    }
+
     private var manualBuilder: some View {
         VStack(spacing: 0) {
             Form {
@@ -393,6 +400,9 @@ struct BuilderView: View {
                         .lineLimit(1...3)
                     TextField("Base memory (KiB)", text: $baseMemory)
                     TextField("Expansion memory (KiB)", text: $expansionMemory)
+                    if template == .dosFiles {
+                        kickEmuMemoryNote
+                    }
                 }
                 if template == .dosFiles {
                     Section("AmigaDOS loader") {
