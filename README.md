@@ -1,4 +1,6 @@
-<img src="Assets/AppIcon.png" alt="WSB app icon" width="128" height="128">
+<p align="center">
+  <img src="Assets/AppIcon.png" alt="WSB app icon" width="320" height="320">
+</p>
 
 # WSB · WHDLoad Slave Builder
 
