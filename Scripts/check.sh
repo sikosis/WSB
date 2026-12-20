@@ -4,11 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-$PWD/.build/clang-cache}"
 swift build "$@"
-swift test "$@"
 bin="$(swift build "$@" --show-bin-path)/wsb"
 asm="${WSB_VASM:-.tools/vasm-2.0f/vasmm68k_mot}"
 whd="${WSB_WHDLOAD_INCLUDE:-.tools/WHDLoad/Include}"
 : "${WSB_NDK_INCLUDE:?Set WSB_NDK_INCLUDE to the Amiga NDK assembly include directory}"
+WSB_VASM="$asm" WSB_WHDLOAD_INCLUDE="$whd" swift test "$@"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 

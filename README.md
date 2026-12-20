@@ -1,3 +1,5 @@
+<img src="Assets/AppIcon.png" alt="WSB app icon" width="128" height="128">
+
 # WSB · WHDLoad Slave Builder
 
 WSB is a native macOS app and command-line tool for generating editable Motorola 68000 assembly and building it into an Amiga Hunk `.slave` executable. The first template generates a WHDLoad v17 header and a loader entry that immediately calls `resload_Abort` with `TDREASON_OK`. The AmigaDOS Files template boots Kickstart 3.1 with the WHDLoad developer kit’s KickEmu and launches an executable using AmigaDOS. Further loader templates, disk inspection and automated emulator testing are later milestones in [DESIGN.md](DESIGN.md).
@@ -73,6 +75,19 @@ WSB_NDK_INCLUDE=/path/to/NDK/Include_I \
 ```
 
 The script builds and tests WSB, assembles both templates, checks reproducibility for the blank example and verifies that a failed assembly preserves the previous slave.
+
+To include the FS-UAE start and clean-exit smoke test, set the emulator paths as well. Use a working AGA profile with enough memory for the AmigaDOS Files template. The profile supplies the emulator's host ROM, and the Kickstarts directory supplies a matching Kickstart 3.1 ROM and RTB pair for WHDLoad.
+
+```sh
+WSB_FS_UAE_SMOKE=1 \
+WSB_FS_UAE_BINARY=/Applications/FS-UAE.app/Contents/MacOS/fs-uae \
+WSB_FS_UAE_PROFILE="$HOME/Documents/FS-UAE/Configurations/A4000.fs-uae" \
+WSB_FS_UAE_KICKSTARTS=/path/to/Kickstarts \
+WSB_NDK_INCLUDE=/path/to/NDK/Include_I \
+  Scripts/check.sh
+```
+
+The test builds an original fixture, boots a disposable drive, and verifies that the program runs under KickEmu and that WHDLoad returns to the outer AmigaDOS shell when the program exits. Set `WSB_KEEP_FS_UAE_SMOKE=1` to retain the temporary drive and emulator logs for debugging.
 
 ## License
 
