@@ -16,7 +16,8 @@ package enum WHDLoadArchive {
         }
 
         let slaveData = try Data(contentsOf: slave)
-        guard slaveData.starts(with: [0, 0, 3, 0xf3]), slaveData.range(of: Data("WHDLOADS".utf8)) != nil else {
+        guard slaveData.starts(with: [0, 0, 3, 0xf3]),
+              let header = slaveData.range(of: Data("WHDLOADS".utf8)) else {
             throw BuilderError.message("The selected file is not a WHDLoad slave.")
         }
         let slaveFilename = name + ".slave"
@@ -38,7 +39,10 @@ package enum WHDLoadArchive {
         try handle.synchronize()
         try handle.close()
 
-        guard rename(temporary.path, output.path) == 0 else {
+        if let database = THEA1200LaunchDatabase.containing(output.deletingLastPathComponent()) {
+            try database.publish(archive: temporary, to: output, installName: name, slave: slaveData,
+                                 headerEnd: header.upperBound)
+        } else if rename(temporary.path, output.path) != 0 {
             let code = errno
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
         }

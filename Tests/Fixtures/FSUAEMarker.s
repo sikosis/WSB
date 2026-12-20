@@ -7,6 +7,8 @@ CloseLibrary      equ -414
 Open              equ -30
 Close             equ -36
 Write             equ -48
+Delay             equ -198
+SystemTagList     equ -606
 DOSLibraryTag     equ 4
 ModeNewFile       equ 1006
 
@@ -18,6 +20,15 @@ ModeNewFile       equ 1006
         tst.l   d0
         beq.s   .exit
         move.l  d0,a6
+
+        ifd     REPORT_EXIT_STATUS
+        lea     (WHDLoadCommand,pc),a0
+        move.l  a0,d1
+        moveq   #0,d2
+        jsr     (SystemTagList,a6)
+        lea     (MarkerData,pc),a0
+        move.l  d0,(a0)
+        endc
 
         lea     (MarkerPath,pc),a0
         move.l  a0,d1
@@ -38,6 +49,12 @@ ModeNewFile       equ 1006
         bne.s   .writeFailed
         tst.l   d0
         beq.s   .writeFailed
+        ifd     WAIT_FOR_F10
+.wait:
+        moveq   #25,d1
+        jsr     (Delay,a6)             ; Keep the task resident with interrupts active.
+        bra.s   .wait
+        endc
         moveq   #0,d7
         bra.s   .closeDOS
 .writeFailed:
@@ -52,10 +69,20 @@ ModeNewFile       equ 1006
         movem.l (sp)+,d2-d3/d7/a6
         rts
 
-        ifnd    HOST_MARKER
-MarkerPath: dc.b "SYS:wsb-started",0
+        ifd     LAUNCHING_MARKER
+MarkerPath: dc.b "SYS:wsb-launching",0
         else
+        ifd     HOST_MARKER
 MarkerPath: dc.b "SYS:wsb-returned",0
+        else
+MarkerPath: dc.b "SYS:wsb-started",0
         endc
+        endc
+        ifd     REPORT_EXIT_STATUS
+WHDLoadCommand: dc.b "C:WHDLoad >SYS:wsb-whdload.log Test.slave PRELOAD NOREQ SPLASHDELAY=0",0
+        even
+MarkerData: dc.l 0
+        else
 MarkerData: dc.b "WSB",10
+        endc
         even

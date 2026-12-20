@@ -4,9 +4,22 @@ import WSBCore
 
 private enum LoaderTemplate: String, CaseIterable, Identifiable {
     case blank = "Blank"
-    case dosFiles = "AmigaDOS Files"
+    case dosFiles = "OS3.x 2MB/2MB"
 
     var id: Self { self }
+}
+
+private enum BuilderMode: String, CaseIterable, Identifiable {
+    case guided = "Guided Setup"
+    case manual = "Manual Builder"
+
+    var id: Self { self }
+}
+
+private enum GuidedStep {
+    case executable
+    case build
+    case test
 }
 
 struct BuilderView: View {
@@ -34,7 +47,331 @@ struct BuilderView: View {
     @State private var exportedArchive: URL?
     @State private var failure: String?
 
+    @State private var mode = BuilderMode.guided
+    @State private var guidedStep = GuidedStep.executable
+    @State private var guidedExecutable: URL?
+    @State private var guidedAssets: [URL] = []
+    @State private var guidedName = ""
+    @State private var guidedAGA = false
+    @State private var guidedBaseMemory = "2048"
+    @State private var guidedExpansionMemory = "2048"
+    @State private var guidedSource: URL?
+    @State private var guidedSlave: URL?
+    @State private var detectedKickstarts: URL?
+
+    private var isBusy: Bool {
+        isBuilding || isRunning || isExporting || setupStatus != nil
+    }
+
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("Workflow", selection: $mode) {
+                ForEach(BuilderMode.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 300)
+            .padding()
+            .disabled(isBusy)
+
+            Divider()
+            switch mode {
+            case .guided: guidedSetup
+            case .manual: manualBuilder
+            }
+        }
+        .task {
+            guard fsUAEKickstartsPath.isEmpty else { return }
+            detectedKickstarts = await Task.detached(priority: .utility) {
+                Self.findDefaultKickstarts()
+            }.value
+        }
+        .sheet(isPresented: Binding(
+            get: { failure != nil },
+            set: { if !$0 { failure = nil } }
+        )) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("WSB couldn’t complete the operation")
+                    .font(.headline)
+                ScrollView {
+                    Text(failure ?? "")
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 240)
+                HStack {
+                    Spacer()
+                    Button("OK") { failure = nil }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .frame(width: 500)
+        }
+    }
+
+    private var guidedSetup: some View {
+        VStack(spacing: 0) {
+            Form {
+                switch guidedStep {
+                case .executable: guidedExecutableStep
+                case .build: guidedBuildStep
+                case .test: guidedTestStep
+                }
+            }
+            .formStyle(.grouped)
+            .disabled(isBusy)
+
+            Divider()
+            HStack(spacing: 12) {
+                operationStatus
+                if guidedStep != .executable {
+                    Button("Back") { guidedStep = guidedStep == .test ? .build : .executable }
+                        .disabled(isBusy)
+                }
+                if guidedStep == .test {
+                    Button("Start Again") { resetGuidedSetup() }
+                        .disabled(isBusy)
+                }
+                Spacer()
+                switch guidedStep {
+                case .executable:
+                    Button("Continue") { guidedStep = .build }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(guidedExecutable == nil)
+                case .build:
+                    Button("Build Slave…", action: buildGuidedInstall)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(isBusy || !guidedToolsReady)
+                case .test:
+                    Button("Run in FS-UAE", action: testGuidedInstall)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(isBusy || !guidedEmulatorReady)
+                }
+            }
+            .padding()
+        }
+    }
+
+    private var guidedExecutableStep: some View {
+        Section("1. Choose your Amiga program") {
+            LabeledContent("Executable") {
+                HStack {
+                    Text(guidedExecutable?.lastPathComponent ?? "Choose the compiled program")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("Choose Executable…", action: chooseGuidedExecutable)
+                }
+            }
+            if let guidedExecutable {
+                let folder = guidedExecutable.deletingLastPathComponent()
+                if folder.lastPathComponent.caseInsensitiveCompare("data") == .orderedSame {
+                    Text("The existing data folder will be copied into the new install.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("Game data") {
+                        Button("Add Files or Folders…") { chooseGuidedAssets(in: folder) }
+                    }
+                    ForEach(guidedAssets, id: \.self) { asset in
+                        LabeledContent(asset.lastPathComponent) {
+                            Button("Remove") { guidedAssets.removeAll { $0 == asset } }
+                                .accessibilityLabel("Remove \(asset.lastPathComponent)")
+                        }
+                    }
+                    Text("Add any files and folders the program uses, keeping their original names.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var guidedBuildStep: some View {
+        Section("2. Build your slave") {
+            TextField("Install name", text: $guidedName)
+            LabeledContent("Preset", value: LoaderTemplate.dosFiles.rawValue)
+            Toggle("Require AGA chipset", isOn: $guidedAGA)
+            DisclosureGroup("Memory settings") {
+                TextField("Base memory (KiB)", text: $guidedBaseMemory)
+                TextField("Expansion memory (KiB)", text: $guidedExpansionMemory)
+            }
+            Text("Choose where to create a new install folder containing editable source, the slave, and a copy of your game data.")
+                .foregroundStyle(.secondary)
+        }
+        Section("Assembly tools") {
+            if guidedToolsReady {
+                Label("Assembly tools ready", systemImage: "checkmark.circle")
+            } else {
+                Button("Set Up Assembly Tools") { setupAssemblyTools(requiresKickEmu: true) }
+                ForEach(AssemblyTool.allCases.filter { url(for: $0, requiresKickEmu: true) == nil }) { item in
+                    LabeledContent(item.rawValue) {
+                        Button("Choose…") { choose(item) }
+                            .accessibilityLabel("Choose \(item.rawValue)")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var guidedTestStep: some View {
+        Section("3. Test in FS-UAE") {
+            if let guidedSlave {
+                LabeledContent("Built slave") {
+                    HStack {
+                        Text(guidedSlave.lastPathComponent)
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([guidedSlave])
+                        }
+                    }
+                }
+                Button("Open in Manual Builder", action: openGuidedInstallInManualBuilder)
+            }
+            Text("Press F10 in the emulator to return to the AmigaDOS shell. Close FS-UAE to return to WSB.")
+                .foregroundStyle(.secondary)
+        }
+        Section("Emulator setup") {
+            if fsUAEApplication == nil {
+                Text("Install FS-UAE to run the slave.")
+            }
+            emulatorSettings
+            if !FileManager.default.isReadableFile(atPath: fsUAEProfile.path) {
+                Text("Choose a working FS-UAE machine profile.")
+            }
+            if fsUAEKickstarts.map(FSUAERun.hasKickstartPair) != true {
+                Text("Choose a folder containing a matching Kickstart 3.1 ROM and RTB.")
+            }
+        }
+    }
+
+    private var guidedToolsReady: Bool {
+        AssemblyTool.allCases.allSatisfy { url(for: $0, requiresKickEmu: true) != nil }
+    }
+
+    private var guidedEmulatorReady: Bool {
+        fsUAEApplication != nil && FileManager.default.isReadableFile(atPath: fsUAEProfile.path)
+            && fsUAEKickstarts.map(FSUAERun.hasKickstartPair) == true
+            && url(for: .whdload, requiresKickEmu: true) != nil
+    }
+
+    private func chooseGuidedExecutable() {
+        let panel = NSOpenPanel()
+        panel.prompt = "Choose"
+        panel.message = "Choose a compiled Amiga executable."
+        panel.directoryURL = guidedExecutable?.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let executable = panel.url else { return }
+        do {
+            try GuidedInstall.validateExecutable(executable)
+            if guidedExecutable != executable {
+                guidedExecutable = executable
+                guidedAssets = []
+                guidedName = executable.deletingPathExtension().lastPathComponent
+            }
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+    //---------------------------------------------------------------------------------------------------------------------------------//
+
+
+    private func chooseGuidedAssets(in folder: URL) {
+        let panel = NSOpenPanel()
+        panel.prompt = "Add"
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = folder
+        guard panel.runModal() == .OK else { return }
+        for asset in panel.urls where asset != guidedExecutable && !guidedAssets.contains(asset) {
+            guidedAssets.append(asset)
+        }
+    }
+    //---------------------------------------------------------------------------------------------------------------------------------//
+
+
+    private func buildGuidedInstall() {
+        guard let program = guidedExecutable, let assembler = url(for: .assembler),
+              let includes = url(for: .whdload, requiresKickEmu: true), let ndk = url(for: .ndk) else { return }
+        guard let base = UInt32(guidedBaseMemory), base <= UInt32.max / 1024,
+              let expansion = UInt32(guidedExpansionMemory), expansion <= UInt32.max / 1024 else {
+            failure = "Enter both memory sizes as whole numbers in KiB."
+            return
+        }
+        let project = SlaveProject(
+            name: guidedName, copyright: "", info: "", baseMemory: base * 1024, expansionMemory: expansion * 1024,
+            dosFiles: DOSFiles(executable: program.lastPathComponent, requiresAGA: guidedAGA)
+        )
+        let folder = program.deletingLastPathComponent()
+        let panel = NSSavePanel()
+        panel.title = "Create WHDLoad Install"
+        panel.prompt = "Create"
+        panel.nameFieldStringValue = program.deletingPathExtension().lastPathComponent + " WHDLoad"
+        panel.canCreateDirectories = true
+        panel.directoryURL = folder.lastPathComponent.caseInsensitiveCompare("data") == .orderedSame
+            ? folder.deletingLastPathComponent().deletingLastPathComponent() : folder
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        let install = GuidedInstall(executable: program, assets: guidedAssets, project: project)
+        isBuilding = true
+        Task {
+            defer { isBuilding = false }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try install.build(in: destination, assembler: assembler, includes: includes, ndk: ndk)
+                }.value
+                guidedSource = result.source
+                guidedSlave = result.slave
+                guidedStep = .test
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+    //---------------------------------------------------------------------------------------------------------------------------------//
+
+
+    private func testGuidedInstall() {
+        guard let guidedSlave, let includes = url(for: .whdload, requiresKickEmu: true) else { return }
+        runInFSUAE(slave: guidedSlave, includes: includes)
+    }
+    //---------------------------------------------------------------------------------------------------------------------------------//
+
+
+    private func openGuidedInstallInManualBuilder() {
+        guard let guidedExecutable, let guidedSource, let guidedSlave else { return }
+        template = .dosFiles
+        gameFile = guidedSlave.deletingLastPathComponent().appendingPathComponent("data")
+            .appendingPathComponent(guidedExecutable.lastPathComponent)
+        executableName = guidedExecutable.lastPathComponent
+        name = guidedName
+        copyright = ""
+        info = ""
+        requiresAGA = guidedAGA
+        baseMemory = guidedBaseMemory
+        expansionMemory = guidedExpansionMemory
+        source = guidedSource
+        output = guidedSlave
+        exportedArchive = nil
+        mode = .manual
+    }
+    //---------------------------------------------------------------------------------------------------------------------------------//
+
+
+    private func resetGuidedSetup() {
+        guidedStep = .executable
+        guidedExecutable = nil
+        guidedAssets = []
+        guidedName = ""
+        guidedAGA = false
+        guidedBaseMemory = "2048"
+        guidedExpansionMemory = "2048"
+        guidedSource = nil
+        guidedSlave = nil
+    }
+    //---------------------------------------------------------------------------------------------------------------------------------//
+
+
+    private var manualBuilder: some View {
         VStack(spacing: 0) {
             Form {
                 Section("Slave header") {
@@ -89,96 +426,85 @@ struct BuilderView: View {
                     toolchainControls
                 }
                 DisclosureGroup("FS-UAE Settings") {
-                    LabeledContent("Launcher profile") {
-                        HStack {
-                            Text(fsUAEProfile.lastPathComponent)
-                                .help(fsUAEProfile.path)
-                            Button("Choose Profile…") {
-                                chooseFSUAEPath($fsUAEProfilePath, current: fsUAEProfile, directory: false)
-                            }
-                        }
-                    }
-                    LabeledContent("WHDLoad Kickstarts") {
-                        HStack {
-                            Text(fsUAEKickstarts?.lastPathComponent ?? "Choose the ROM and RTB folder")
-                                .help(fsUAEKickstarts?.path ?? "")
-                            Button("Choose Kickstarts…") {
-                                chooseFSUAEPath($fsUAEKickstartsPath, current: fsUAEKickstarts, directory: true)
-                            }
-                        }
-                    }
+                    emulatorSettings
                 }
             }
             .formStyle(.grouped)
-            .disabled(isBuilding || isRunning || isExporting || setupStatus != nil)
+            .disabled(isBusy)
 
             Divider()
             HStack(spacing: 12) {
-                if let setupStatus {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(setupStatus)
-                } else if isBuilding {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Assembling…")
-                } else if isRunning {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Running in FS-UAE…")
-                } else if isExporting {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Exporting…")
-                } else if let result = exportedArchive ?? output {
-                    Label(result.lastPathComponent, systemImage: "checkmark.circle")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Button("Show in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([result])
-                    }
-                } else if template == .blank {
-                    Text("The blank template exits immediately when run.")
-                        .foregroundStyle(.secondary)
+                operationStatus
+                if !isBusy {
+                    manualOutput
                 }
                 Spacer()
                 Button("Export WHDLoad Archive…", action: exportArchive)
-                    .disabled(output == nil || isBuilding || isRunning || isExporting || setupStatus != nil)
+                    .disabled(output == nil || isBusy)
                 Button("Run in FS-UAE", action: runInFSUAE)
-                    .disabled(output == nil || isBuilding || isRunning || isExporting || setupStatus != nil)
+                    .disabled(output == nil || isBusy)
                 Button("Assemble Slave…", action: assemble)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(source == nil || isBuilding || isRunning || isExporting || setupStatus != nil)
+                    .disabled(source == nil || isBusy)
             }
             .padding()
         }
-        .sheet(isPresented: Binding(
-            get: { failure != nil },
-            set: { if !$0 { failure = nil } }
-        )) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("WSB couldn’t complete the operation")
-                    .font(.headline)
-                ScrollView {
-                    Text(failure ?? "")
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 240)
-                HStack {
-                    Spacer()
-                    Button("OK") { failure = nil }
-                        .keyboardShortcut(.defaultAction)
+    }
+
+    @ViewBuilder private var emulatorSettings: some View {
+        LabeledContent("Launcher profile") {
+            HStack {
+                Text(fsUAEProfile.lastPathComponent)
+                    .help(fsUAEProfile.path)
+                Button("Choose Profile…") {
+                    chooseFSUAEPath($fsUAEProfilePath, current: fsUAEProfile, directory: false)
                 }
             }
-            .padding(20)
-            .frame(width: 500)
+        }
+        LabeledContent("WHDLoad Kickstarts") {
+            HStack {
+                Text(fsUAEKickstarts?.lastPathComponent ?? "Choose the ROM and RTB folder")
+                    .help(fsUAEKickstarts?.path ?? "")
+                Button("Choose Kickstarts…") {
+                    chooseFSUAEPath($fsUAEKickstartsPath, current: fsUAEKickstarts, directory: true)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var operationStatus: some View {
+        if let setupStatus {
+            ProgressView().controlSize(.small)
+            Text(setupStatus)
+        } else if isBuilding {
+            ProgressView().controlSize(.small)
+            Text("Assembling…")
+        } else if isRunning {
+            ProgressView().controlSize(.small)
+            Text("Running in FS-UAE…")
+        } else if isExporting {
+            ProgressView().controlSize(.small)
+            Text("Exporting…")
+        }
+    }
+
+    @ViewBuilder private var manualOutput: some View {
+        if let result = exportedArchive ?? output {
+            Label(result.lastPathComponent, systemImage: "checkmark.circle")
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Button("Show in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([result])
+            }
+        } else if template == .blank {
+            Text("The blank template exits immediately when run.")
+                .foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder private var toolchainControls: some View {
-        Button("Set Up Assembly Tools", action: setupAssemblyTools)
+        Button("Set Up Assembly Tools") { setupAssemblyTools(requiresKickEmu: template == .dosFiles) }
         ForEach(AssemblyTool.allCases) { item in
             LabeledContent(item.rawValue) {
                 HStack {
@@ -208,15 +534,15 @@ struct BuilderView: View {
     //---------------------------------------------------------------------------------------------------------------------------------//
 
 
-    func url(for item: AssemblyTool) -> URL? {
-        item.detect(preferred: preferredURL(for: item), workspace: toolchainWorkspace)
+    func url(for item: AssemblyTool, requiresKickEmu: Bool = false) -> URL? {
+        item.detect(preferred: preferredURL(for: item), workspace: toolchainWorkspace,
+                    requiresKickEmu: requiresKickEmu)
     }
     //---------------------------------------------------------------------------------------------------------------------------------//
 
 
-    private func setupAssemblyTools() {
+    private func setupAssemblyTools(requiresKickEmu: Bool) {
         setupStatus = "Checking assembly tools…"
-        let requiresKickEmu = template == .dosFiles
         Task {
             defer { setupStatus = nil }
             var failures: [String] = []
@@ -374,10 +700,11 @@ struct BuilderView: View {
         if !fsUAEKickstartsPath.isEmpty {
             return URL(fileURLWithPath: fsUAEKickstartsPath, isDirectory: true)
         }
-        return Self.defaultKickstarts
+        return detectedKickstarts
     }
 
-    private static let defaultKickstarts: URL? = {
+    // Downloads may be slow or require access approval. Keep discovery off the UI thread.
+    private nonisolated static func findDefaultKickstarts() -> URL? {
         let files = FileManager.default
         let home = files.homeDirectoryForCurrentUser
         let standard = [
@@ -394,7 +721,9 @@ struct BuilderView: View {
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedDescending }
             .map { $0.appendingPathComponent("THEA1200/Kickstarts") }
             .first(where: FSUAERun.hasKickstartPair)
-    }()
+    }
+    //---------------------------------------------------------------------------------------------------------------------------------//
+
 
     private func chooseFSUAEPath(_ setting: Binding<String>, current: URL?, directory: Bool) {
         let panel = NSOpenPanel()
@@ -412,18 +741,31 @@ struct BuilderView: View {
     //---------------------------------------------------------------------------------------------------------------------------------//
 
 
+    private var fsUAEApplication: URL? {
+        let installed = URL(fileURLWithPath: "/Applications/FS-UAE.app")
+        return FileManager.default.fileExists(atPath: installed.path) ? installed
+            : NSWorkspace.shared.urlForApplication(withBundleIdentifier: "no.fengestad.fs-uae")
+    }
+
     private func runInFSUAE() {
         guard let output, let includes = url(for: .whdload) else { return }
+        runInFSUAE(slave: output, includes: includes)
+    }
+    //---------------------------------------------------------------------------------------------------------------------------------//
+
+
+    private func runInFSUAE(slave: URL, includes: URL) {
         let profile = fsUAEProfile
         guard FileManager.default.isReadableFile(atPath: profile.path) else {
             failure = "Choose your .fs-uae profile under FS-UAE Settings."
             return
         }
-        let installed = URL(fileURLWithPath: "/Applications/FS-UAE.app")
-        let application = FileManager.default.fileExists(atPath: installed.path) ? installed
-            : NSWorkspace.shared.urlForApplication(withBundleIdentifier: "no.fengestad.fs-uae") ?? installed
+        guard let application = fsUAEApplication else {
+            failure = "Install FS-UAE before running the slave."
+            return
+        }
         let whdload = includes.deletingLastPathComponent().appendingPathComponent("C/WHDLoad")
-        let run = FSUAERun(slave: output, profile: profile, whdload: whdload, kickstarts: fsUAEKickstarts)
+        let run = FSUAERun(slave: slave, profile: profile, whdload: whdload, kickstarts: fsUAEKickstarts)
         isRunning = true
         Task {
             defer { isRunning = false }
